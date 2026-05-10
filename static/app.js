@@ -223,10 +223,11 @@ function renderNextFrame() {
 // ── Audio scheduling (Web Audio API) ─────────────────────────────────────────
 function ensureAudioCtx() {
   if (!audioCtx) {
-    audioCtx = new (window.AudioContext || window.webkitAudioContext)({
-      sampleRate: MOSHI_SAMPLE_RATE
-    });
+    // Do NOT force 24kHz — let browser use its native rate.
+    // We tell the server the actual rate in the start command.
+    audioCtx = new (window.AudioContext || window.webkitAudioContext)();
     nextAudioTime = audioCtx.currentTime + JITTER_BUFFER_MS / 1000;
+    log(`AudioContext created at ${audioCtx.sampleRate} Hz`, 'info');
   }
   if (audioCtx.state === 'suspended') audioCtx.resume();
 }
@@ -234,6 +235,7 @@ function ensureAudioCtx() {
 function scheduleAudioChunk(arrayBuffer) {
   ensureAudioCtx();
   const f32 = new Float32Array(arrayBuffer);
+  // Moshi response PCM is always at 24kHz
   const buf  = audioCtx.createBuffer(1, f32.length, MOSHI_SAMPLE_RATE);
   buf.copyToChannel(f32, 0);
 
@@ -242,34 +244,52 @@ function scheduleAudioChunk(arrayBuffer) {
   src.connect(audioCtx.destination);
 
   const now = audioCtx.currentTime;
-  // Ensure monotone scheduling
   if (nextAudioTime < now) nextAudioTime = now + JITTER_BUFFER_MS / 1000;
   src.start(nextAudioTime);
   nextAudioTime += buf.duration;
 }
 
 // ── Microphone capture ────────────────────────────────────────────────────────
+// Accumulation buffer for rechunking to exactly FRAME_SIZE samples
+let _micAccumBuffer = new Float32Array(0);
+
+function _sendAudioChunk(samples) {
+  // samples: Float32Array of exactly FRAME_SIZE values
+  const header = new Uint8Array([0x01]);
+  const pcm    = new Uint8Array(samples.buffer);
+  const msg    = new Uint8Array(1 + pcm.length);
+  msg.set(header, 0);
+  msg.set(pcm, 1);
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(msg.buffer);
+  }
+}
+
 async function startMicrophone() {
   ensureAudioCtx();
+  _micAccumBuffer = new Float32Array(0);  // Reset accumulation buffer
+
   try {
+    // Request audio WITHOUT sampleRate constraint — browsers often reject 24kHz
     micStream = await navigator.mediaDevices.getUserMedia({
       audio: {
-        sampleRate: MOSHI_SAMPLE_RATE,
         channelCount: 1,
         echoCancellation: true,
         noiseSuppression: true,
+        autoGainControl: true,
       }
     });
   } catch (e) {
-    log(`Mic error: ${e.message}`, 'error');
+    log(`Mic access denied: ${e.message}`, 'error');
     return false;
   }
 
   const src = audioCtx.createMediaStreamSource(micStream);
 
-  // ScriptProcessor for real-time chunk capture (works without AudioWorklet)
-  const bufSize = FRAME_SIZE;  // 1920 samples = exactly 1 Moshi frame
-  micProcessor  = audioCtx.createScriptProcessor(bufSize, 1, 1);
+  // ── ScriptProcessor: MUST use a power-of-2 buffer size ───────────────────
+  // We use 4096 (valid). Samples are accumulated and rechunked to FRAME_SIZE.
+  const SP_BUFFER = 4096;
+  micProcessor = audioCtx.createScriptProcessor(SP_BUFFER, 1, 1);
 
   // Waveform visualizer
   const analyser = audioCtx.createAnalyser();
@@ -283,19 +303,23 @@ async function startMicrophone() {
   micProcessor.onaudioprocess = (evt) => {
     if (!isRecording || !ws || ws.readyState !== WebSocket.OPEN) return;
 
-    const input = evt.inputBuffer.getChannelData(0);
-    const f32   = new Float32Array(input);
+    const input = evt.inputBuffer.getChannelData(0);  // Float32Array(4096)
 
-    // Build binary message: [0x01][float32 PCM bytes]
-    const header = new Uint8Array([0x01]);
-    const pcm    = new Uint8Array(f32.buffer);
-    const msg    = new Uint8Array(header.length + pcm.length);
-    msg.set(header, 0);
-    msg.set(pcm, header.length);
-    ws.send(msg.buffer);
+    // Accumulate samples
+    const combined = new Float32Array(_micAccumBuffer.length + input.length);
+    combined.set(_micAccumBuffer);
+    combined.set(input, _micAccumBuffer.length);
+    _micAccumBuffer = combined;
+
+    // Drain complete FRAME_SIZE (1920) chunks
+    while (_micAccumBuffer.length >= FRAME_SIZE) {
+      const chunk = _micAccumBuffer.slice(0, FRAME_SIZE);
+      _micAccumBuffer = _micAccumBuffer.slice(FRAME_SIZE);
+      _sendAudioChunk(chunk);
+    }
 
     // Volume bar
-    const rms = Math.sqrt(f32.reduce((a, v) => a + v*v, 0) / f32.length);
+    const rms = Math.sqrt(input.reduce((a, v) => a + v*v, 0) / input.length);
     document.getElementById('volume-fill').style.width = `${Math.min(rms * 600, 100)}%`;
   };
 
@@ -318,6 +342,7 @@ async function startMicrophone() {
     waveCtx.stroke();
   })();
 
+  log(`Mic active — browser rate: ${audioCtx.sampleRate} Hz`, 'ok');
   return true;
 }
 
@@ -384,7 +409,11 @@ document.getElementById('mic-btn').addEventListener('click', async () => {
 
     // Start session if not running
     if (!sessionRunning) {
-      sendJSON({ type: 'start', image_id: imageId });
+      sendJSON({
+        type:        'start',
+        image_id:    imageId,
+        sample_rate: audioCtx ? audioCtx.sampleRate : MOSHI_SAMPLE_RATE,
+      });
       log('Starting session…', 'info');
     } else {
       log('Continuing conversation…', 'info');

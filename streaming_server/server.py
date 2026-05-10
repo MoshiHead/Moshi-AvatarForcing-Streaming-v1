@@ -171,11 +171,15 @@ DEFAULT_PROMPT = (
 )
 
 MOSHI_SAMPLE_RATE = 24000
-FRAME_SIZE        = 1920   # 24000 / 12.5
+FRAME_SIZE        = 1920   # 24000 / 12.5 Hz
+
+# Per-connection state (browser sample rate, set on 'start')
+_browser_sample_rate: int = MOSHI_SAMPLE_RATE
 
 
 @app.websocket("/ws")
 async def websocket_endpoint(ws: WebSocket):
+    global _browser_sample_rate   # declared at top so it can be read AND written
     await ws.accept()
     log.info(f"WebSocket connected: {ws.client}")
 
@@ -224,11 +228,7 @@ async def websocket_endpoint(ws: WebSocket):
                 if msg_type == b'\x01':  # mic audio
                     if _session.is_running:
                         pcm = bytes_to_pcm(payload)  # (1, N) float32
-                        # Reshape to (1, 1, frame_size) as Moshi expects
-                        n = pcm.shape[-1]
-                        if n == FRAME_SIZE:
-                            chunk = pcm.unsqueeze(0)  # (1, 1, 1920)
-                            await _session.push_audio(chunk)
+                        await _session.push_audio(pcm, browser_sr=_browser_sample_rate)
 
             # ── Text: control commands ─────────────────────────────────────────
             elif "text" in message and message["text"]:
@@ -243,8 +243,8 @@ async def websocket_endpoint(ws: WebSocket):
                     await ws.send_text(json.dumps({"type": "pong"}))
 
                 elif cmd_type == "start":
-                    image_id = cmd.get("image_id", "")
-                    image_path = _resolve_image_path(image_id)
+                    image_id    = cmd.get("image_id", "")
+                    image_path  = _resolve_image_path(image_id)
                     if not image_path:
                         await ws.send_text(json.dumps({
                             "type": "error",
@@ -252,6 +252,9 @@ async def websocket_endpoint(ws: WebSocket):
                         }))
                         continue
                     prompt = cmd.get("prompt") or DEFAULT_PROMPT
+                    # Store browser sample rate for audio resampling
+                    _browser_sample_rate = int(cmd.get("sample_rate", MOSHI_SAMPLE_RATE))
+                    log.info(f"Browser sample rate: {_browser_sample_rate} Hz")
                     if not _session.is_running:
                         _session.start(image_path, prompt)
                         await ws.send_text(json.dumps({

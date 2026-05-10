@@ -186,6 +186,7 @@ class StreamingSession:
 
         self.stop_event.clear()
         self._clear_queues()
+        self._pcm_accum = None   # reset audio accumulation buffer
         self.bridge_runner.reset()
 
         # Start Moshi persistent session
@@ -236,12 +237,37 @@ class StreamingSession:
 
     # ── Audio input entry point ───────────────────────────────────────────────
 
-    async def push_audio(self, pcm_chunk: torch.Tensor):
-        """Called by WebSocket handler for each incoming mic audio chunk."""
-        try:
-            self.audio_in_queue.put_nowait(pcm_chunk)
-        except asyncio.QueueFull:
-            log.warning("[StreamingSession] audio_in_queue full — dropping chunk")
+    async def push_audio(self, pcm: torch.Tensor, browser_sr: int = 24000):
+        """
+        Called by WebSocket handler for each incoming mic audio chunk.
+        Handles any input chunk size and sample rate:
+          1. Resample from browser_sr → 24000 Hz if needed
+          2. Accumulate into internal buffer
+          3. Drain complete FRAME_SIZE=1920 chunks into audio_in_queue
+        pcm: (1, N) float32
+        """
+        import torchaudio
+
+        # 1. Resample if browser sample rate differs from Moshi's 24kHz
+        if browser_sr != 24000:
+            pcm = torchaudio.functional.resample(pcm, browser_sr, 24000)
+
+        # 2. Accumulate into internal PCM buffer
+        if not hasattr(self, '_pcm_accum') or self._pcm_accum is None:
+            self._pcm_accum = pcm  # (1, N)
+        else:
+            self._pcm_accum = torch.cat([self._pcm_accum, pcm], dim=-1)
+
+        # 3. Drain complete FRAME_SIZE=1920 chunks
+        FRAME = 1920
+        while self._pcm_accum.shape[-1] >= FRAME:
+            chunk = self._pcm_accum[:, :FRAME].unsqueeze(0)   # (1, 1, 1920)
+            self._pcm_accum = self._pcm_accum[:, FRAME:]
+            try:
+                self.audio_in_queue.put_nowait(chunk)
+            except asyncio.QueueFull:
+                log.warning("[StreamingSession] audio_in_queue full — dropping chunk")
+
 
     # ── Worker: Moshi ─────────────────────────────────────────────────────────
 
