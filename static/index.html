@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Moshi Avatar — Live Talking-Head Streaming</title>
+  <meta name="description" content="Real-time AI talking-head avatar powered by Moshi speech model and AvatarForcing diffusion video generation." />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+<div id="app">
+
+  <!-- ── Topbar ─────────────────────────────────────────────────────────── -->
+  <header id="topbar">
+    <div class="logo">
+      <div class="logo-icon">🎭</div>
+      <span>Moshi Avatar</span>
+      <span style="color:var(--text-muted);font-weight:400;font-size:0.78rem">/ Live Streaming</span>
+    </div>
+    <div class="topbar-right">
+      <div id="status-pill">
+        <div id="status-dot"></div>
+        <span id="status-text">Connecting…</span>
+      </div>
+      <button class="btn btn-danger" id="restart-btn" style="width:auto;padding:6px 14px;font-size:0.8rem;" title="Reset all state for next user">
+        ↺ Restart
+      </button>
+    </div>
+  </header>
+
+  <!-- ── Main ──────────────────────────────────────────────────────────── -->
+  <div id="main">
+
+    <!-- Left sidebar -->
+    <aside id="sidebar">
+
+      <!-- Image upload -->
+      <div class="card">
+        <div class="card-title">📷 Reference Image</div>
+        <div id="upload-zone">
+          <input type="file" id="image-file-input" accept="image/*" />
+          <div class="upload-icon">🖼️</div>
+          <div class="upload-hint">Drop image or click to browse</div>
+          <div class="upload-sub">JPG, PNG — face photo recommended</div>
+        </div>
+        <div id="image-preview">
+          <img id="preview-img" src="" alt="Reference face" />
+          <div class="change-btn" onclick="document.getElementById('image-file-input').click()">
+            Change Image
+          </div>
+        </div>
+      </div>
+
+      <!-- Conversation controls -->
+      <div class="card">
+        <div class="card-title">🎙️ Conversation</div>
+        <div class="conv-row">
+          <button id="mic-btn" disabled title="Hold to speak / click to toggle">🎤</button>
+          <div class="conv-info">
+            <h3 id="conv-state-title">Upload Image First</h3>
+            <p  id="conv-state-sub">Select a face image above to begin</p>
+          </div>
+        </div>
+
+        <!-- Waveform -->
+        <canvas id="waveform-canvas" width="280" height="40" style="margin-top:12px;"></canvas>
+
+        <!-- Volume bar -->
+        <div id="volume-bar-wrap">
+          <label>MIC</label>
+          <div id="volume-bar"><div id="volume-fill"></div></div>
+        </div>
+      </div>
+
+      <!-- Stats -->
+      <div class="card">
+        <div class="card-title">📊 Session Stats</div>
+        <div class="stats-grid">
+          <div class="stat-item">
+            <div class="stat-label">Video Frames</div>
+            <div class="stat-value" id="stat-frames">0</div>
+          </div>
+          <div class="stat-item">
+            <div class="stat-label">Segments</div>
+            <div class="stat-value" id="stat-segments">0</div>
+          </div>
+          <div class="stat-item">
+            <div class="stat-label">Audio Chunks</div>
+            <div class="stat-value" id="stat-audio">0</div>
+          </div>
+          <div class="stat-item">
+            <div class="stat-label">Frame Queue</div>
+            <div class="stat-value" id="stat-queue">0</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Log -->
+      <div class="card">
+        <div class="card-title">📋 Log</div>
+        <div id="log-output"></div>
+      </div>
+
+    </aside>
+
+    <!-- Avatar canvas area -->
+    <main id="canvas-area">
+      <canvas id="avatar-canvas"></canvas>
+
+      <div id="idle-overlay">
+        <div class="idle-icon">🤖</div>
+        <div class="idle-text">Avatar Ready</div>
+        <div class="idle-sub">Upload a face image, then press the mic button</div>
+      </div>
+
+      <div id="frame-badge">0 fps</div>
+    </main>
+
+  </div><!-- /main -->
+</div><!-- /app -->
+
+<script src="/static/app.js"></script>
+</body>
+</html>
